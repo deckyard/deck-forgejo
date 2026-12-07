@@ -12,6 +12,8 @@ merging; releases with their assets; branches, tags and files; commits,
 commit statuses and Forgejo Actions. `call` and `getAll` reach every other
 endpoint. Gitea™ speaks most of the same API.
 
+This deck is part of [Deckyard](https://github.com/deckyard), community decks for [Jennifer](https://jennifer-lang.dev/).
+
 **[Documentation](https://deckyard.github.io/deck-forgejo/)**
 
 ## Install
