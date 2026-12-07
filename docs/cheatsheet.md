@@ -45,7 +45,7 @@ Every error of kind `"forgejo"`.
 |---|---|
 | `url as string` | `https://host`, without `/api/v1` |
 | `token as string` | the access token; `""` for anonymous reads |
-| `tls as http.TlsOptions` | certificate checking |
+| `tls as net.TLSOptions` | certificate checking |
 | `timeoutMs as int` | idle timeout per request; 0 for 30 s |
 | `retries as int` | retries of a GET answered 429 or 5xx |
 | `allowPlainHttp as bool` | whether plain `http` to another machine is allowed (the token then crosses the network in clear) |
