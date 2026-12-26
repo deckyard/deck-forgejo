@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.28.0
+# pragma-jennifer-version: >=0.29.0
 # pragma-jennifer-capability: net
 
 /**
@@ -470,8 +470,10 @@ def const LOOPBACK as list of string init ["127.0.0.1", "localhost", "[::1]"];
  * so its fields are safe to read once the kind matches.
  *
  * @field kind {string} always `"forgejo"` (`ERROR_KIND`)
- * @field message {string} `forgejo: ` and what failed, for a refused request `<verb> <path>: HTTP <status>: <reason>`
- * @field status {int} the HTTP status the instance answered (401, 403, 404, 409, 422, ...); 0 when no answer was read or the failure is a local check
+ * @field message {string} `forgejo: ` and what failed, for a refused request
+ *   `<verb> <path>: HTTP <status>: <reason>`
+ * @field status {int} the HTTP status the instance answered (401, 403, 404, 409, 422, ...); 0 when
+ *   no answer was read or the failure is a local check
  */
 export def struct ForgejoError {
     kind as string,
@@ -535,6 +537,17 @@ func shown(text as string) {
 }
 
 /**
+ * An address as an error message quotes it: as `shown`, with a user name and
+ * password in front of the host cut out.
+ *
+ * @param address {string} the caller's address
+ * @return {string} the address in double quotes
+ */
+func shownAddress(address as string) {
+    return shown(regex.replace('(?s)^([^/]*//)?.*@', $address, '$1***@'));
+}
+
+/**
  * The base URL for a host name or URL. A bare host gets `https://`; a
  * trailing slash and a trailing `/api/v1` are dropped.
  *
@@ -546,16 +559,22 @@ func baseUrl(address as string) {
     if ($url == "") {
         fail("the host is empty");
     }
+    if (regex.matches('[\s\x00-\x1f\x7f?#@]', $url)) {
+        fail("an address holds no spaces, ?, # or @, got " + shownAddress($address));
+    }
     while (strings.endsWith($url, "/")) {
         $url = $url[..len($url) - 1];
     }
     if (strings.endsWith($url, "/api/v1")) {
         $url = $url[..len($url) - len("/api/v1")];
     }
-    if (strings.contains($url, "://")) {
-        return $url;
+    if (not strings.contains($url, "://")) {
+        $url = "https://" + $url;
     }
-    return "https://" + $url;
+    if (not regex.matches('^(?i)https?://[^/]+(/[^/]+)*$', $url)) {
+        fail("an address is a host or an http(s) URL, got " + shown($address));
+    }
+    return $url;
 }
 
 /**
@@ -566,12 +585,13 @@ func baseUrl(address as string) {
  * @param address {string} host name, `host:port` or a full URL; a Forgejo
  *   below a path, such as `https://example.com/git`, keeps the path
  * @return {Client} the client; full certificate checking
- * @throws {ForgejoError} kind `"forgejo"` when the address is empty
+ * @throws {ForgejoError} kind `"forgejo"` when the address is empty, is not
+ *   http(s), or holds a user name, a query or a fragment
  * @example
  *   def c as forgejo.Client init forgejo.client("codeberg.org");
  *   $c = forgejo.withPlainHttp(forgejo.client("http://git.lan:3000"));
  */
-export func client(address as string) {
+export func client(address as string) as Client {
     def c as Client;
     $c.url = baseUrl($address);
     return $c;
@@ -586,7 +606,7 @@ export func client(address as string) {
  * @example
  *   def c as forgejo.Client init forgejo.withPlainHttp(forgejo.client("http://git.lan:3000"));
  */
-export func withPlainHttp(c as Client) {
+export func withPlainHttp(c as Client) as Client {
     $c.allowPlainHttp = true;
     return $c;
 }
@@ -619,7 +639,7 @@ func checkPlain(c as Client) {
  * @throws {ForgejoError} kind `"forgejo"` when the token holds spaces or control
  *   characters
  */
-export func withToken(c as Client, token as string) {
+export func withToken(c as Client, token as string) as Client {
     if (regex.matches("[\\s\\x00-\\x1f\\x7f]", $token)) {
         fail("a token holds no spaces or control characters");
     }
@@ -635,7 +655,7 @@ export func withToken(c as Client, token as string) {
  * @param pem {bytes} the certificate
  * @return {Client} the changed copy
  */
-export func withCaCert(c as Client, pem as bytes) {
+export func withCaCert(c as Client, pem as bytes) as Client {
     $c.tls.caCert = $pem;
     $c.tls.skipVerify = false;
     return $c;
@@ -648,7 +668,7 @@ export func withCaCert(c as Client, pem as bytes) {
  * @param c {Client} the client
  * @return {Client} the changed copy
  */
-export func withInsecure(c as Client) {
+export func withInsecure(c as Client) as Client {
     $c.tls.skipVerify = true;
     return $c;
 }
@@ -661,7 +681,7 @@ export func withInsecure(c as Client) {
  * @return {Client} the changed copy
  * @throws {ForgejoError} kind `"forgejo"` when it is negative
  */
-export func withTimeout(c as Client, ms as int) {
+export func withTimeout(c as Client, ms as int) as Client {
     if ($ms < 0) {
         fail("a timeout is 0 or more milliseconds, got " + convert.toString($ms));
     }
@@ -678,7 +698,7 @@ export func withTimeout(c as Client, ms as int) {
  * @return {Client} the changed copy
  * @throws {ForgejoError} kind `"forgejo"` when it is negative
  */
-export func withRetries(c as Client, n as int) {
+export func withRetries(c as Client, n as int) as Client {
     if ($n < 0) {
         fail("retries are 0 or more, got " + convert.toString($n));
     }
@@ -927,7 +947,7 @@ func decoded(body as string, what as string) {
  * @example
  *   def labels as json.Value init forgejo.call($c, "GET", "/repos/me/app/labels", "");
  */
-export func call(c as Client, method as string, path as string, body as string) {
+export func call(c as Client, method as string, path as string, body as string) as json.Value {
     def r as http.Response init exchange($c, $method, $path, $body);
     return decoded($r.body, strings.upper($method) + " " + $path);
 }
@@ -943,7 +963,7 @@ export func call(c as Client, method as string, path as string, body as string) 
  * @throws {ForgejoError} kind `"forgejo"` as `call`, or when an answer is not a list
  * @throws {Error} kind `"limit"` past `MAX_PAGES` pages
  */
-export func getAll(c as Client, path as string) {
+export func getAll(c as Client, path as string) as list of json.Value {
     def out as list of json.Value init [];
     def sep as string init "?";
     if (strings.contains($path, "?")) {
@@ -1027,7 +1047,7 @@ func objectOf(fields as map of string to string, flags as map of string to bool)
  * @return {string} e.g. `9.0.0+gitea-1.22.0`
  * @throws {ForgejoError} kind `"forgejo"` as `call`
  */
-export func version(c as Client) {
+export func version(c as Client) as string {
     return field(call($c, "GET", "/version", ""), "/version");
 }
 
@@ -1055,7 +1075,7 @@ func userFrom(d as json.Value, p as string) {
  * @return {User} the account
  * @throws {ForgejoError} kind `"forgejo"` without a valid token, or as `call`
  */
-export func currentUser(c as Client) {
+export func currentUser(c as Client) as User {
     return userFrom(call($c, "GET", "/user", ""), "");
 }
 
@@ -1093,7 +1113,7 @@ func repositoryFrom(d as json.Value) {
  * @return {Repository} the repository
  * @throws {ForgejoError} kind `"forgejo"` when it does not exist or as `call`
  */
-export func repository(c as Client, repo as string) {
+export func repository(c as Client, repo as string) as Repository {
     return repositoryFrom(call($c, "GET", repoPath($repo), ""));
 }
 
@@ -1105,7 +1125,7 @@ export func repository(c as Client, repo as string) {
  * @return {list of Repository} the repositories
  * @throws {ForgejoError} kind `"forgejo"` as `getAll`
  */
-export func repositories(c as Client, owner as string) {
+export func repositories(c as Client, owner as string) as list of Repository {
     def out as list of Repository init [];
     for (def d in getAll($c, "/users/" + checkOwner($owner) + "/repos")) {
         $out[] = repositoryFrom($d);
@@ -1121,7 +1141,7 @@ export func repositories(c as Client, owner as string) {
  * @return {list of Repository} the repositories
  * @throws {ForgejoError} kind `"forgejo"` as `getAll`
  */
-export func myRepositories(c as Client) {
+export func myRepositories(c as Client) as list of Repository {
     def out as list of Repository init [];
     for (def d in getAll($c, "/user/repos")) {
         $out[] = repositoryFrom($d);
@@ -1145,7 +1165,7 @@ export func createRepository(
     owner as string,
     name as string,
     description as string,
-    isPrivate as bool) {
+    isPrivate as bool) as Repository {
     def path as string init "/user/repos";
     if ($owner != "") {
         $path = "/orgs/" + checkOwner($owner) + "/repos";
@@ -1165,7 +1185,7 @@ export func createRepository(
  * @param repo {string} `owner/name`
  * @throws {ForgejoError} kind `"forgejo"` when the token may not, or as `call`
  */
-export func deleteRepository(c as Client, repo as string) {
+export func deleteRepository(c as Client, repo as string) as null {
     call($c, "DELETE", repoPath($repo), "");
 }
 
@@ -1231,7 +1251,7 @@ func checkState(state as string) {
  * @return {list of Issue} the issues
  * @throws {ForgejoError} kind `"forgejo"` as `getAll`
  */
-export func issues(c as Client, repo as string, state as string) {
+export func issues(c as Client, repo as string, state as string) as list of Issue {
     def out as list of Issue init [];
     def path as string init repoPath($repo) + "/issues?type=issues&state=" + checkState($state);
     for (def d in getAll($c, $path)) {
@@ -1249,7 +1269,7 @@ export func issues(c as Client, repo as string, state as string) {
  * @return {Issue} the issue
  * @throws {ForgejoError} kind `"forgejo"` when it does not exist or as `call`
  */
-export func issue(c as Client, repo as string, number as int) {
+export func issue(c as Client, repo as string, number as int) as Issue {
     return issueFrom(call($c, "GET", repoPath($repo) + "/issues/" + convert.toString($number), ""));
 }
 
@@ -1263,7 +1283,7 @@ export func issue(c as Client, repo as string, number as int) {
  * @return {Issue} the new issue
  * @throws {ForgejoError} kind `"forgejo"` on an empty title or as `call`
  */
-export func createIssue(c as Client, repo as string, title as string, body as string) {
+export func createIssue(c as Client, repo as string, title as string, body as string) as Issue {
     if (strings.trim($title) == "") {
         fail("an issue needs a title");
     }
@@ -1294,7 +1314,7 @@ func setIssueState(c as Client, repo as string, number as int, state as string) 
  * @return {Issue} the closed issue
  * @throws {ForgejoError} kind `"forgejo"` as `call`
  */
-export func closeIssue(c as Client, repo as string, number as int) {
+export func closeIssue(c as Client, repo as string, number as int) as Issue {
     return setIssueState($c, $repo, $number, "closed");
 }
 
@@ -1307,7 +1327,7 @@ export func closeIssue(c as Client, repo as string, number as int) {
  * @return {Issue} the reopened issue
  * @throws {ForgejoError} kind `"forgejo"` as `call`
  */
-export func reopenIssue(c as Client, repo as string, number as int) {
+export func reopenIssue(c as Client, repo as string, number as int) as Issue {
     return setIssueState($c, $repo, $number, "open");
 }
 
@@ -1336,7 +1356,7 @@ func commentFrom(d as json.Value) {
  * @return {list of Comment} the comments
  * @throws {ForgejoError} kind `"forgejo"` as `getAll`
  */
-export func comments(c as Client, repo as string, number as int) {
+export func comments(c as Client, repo as string, number as int) as list of Comment {
     def out as list of Comment init [];
     for (def d in getAll(
         $c,
@@ -1356,7 +1376,7 @@ export func comments(c as Client, repo as string, number as int) {
  * @return {Comment} the new comment
  * @throws {ForgejoError} kind `"forgejo"` on an empty text or as `call`
  */
-export func comment(c as Client, repo as string, number as int, body as string) {
+export func comment(c as Client, repo as string, number as int, body as string) as Comment {
     if (strings.trim($body) == "") {
         fail("a comment needs a text");
     }
@@ -1414,7 +1434,7 @@ func headOf(d as json.Value) {
  * @return {list of PullRequest} the pull requests
  * @throws {ForgejoError} kind `"forgejo"` as `getAll`
  */
-export func pullRequests(c as Client, repo as string, state as string) {
+export func pullRequests(c as Client, repo as string, state as string) as list of PullRequest {
     def out as list of PullRequest init [];
     for (def d in getAll($c, repoPath($repo) + "/pulls?state=" + checkState($state))) {
         $out[] = pullFrom($d);
@@ -1431,7 +1451,7 @@ export func pullRequests(c as Client, repo as string, state as string) {
  * @return {PullRequest} the pull request
  * @throws {ForgejoError} kind `"forgejo"` when it does not exist or as `call`
  */
-export func pullRequest(c as Client, repo as string, number as int) {
+export func pullRequest(c as Client, repo as string, number as int) as PullRequest {
     return pullFrom(call($c, "GET", repoPath($repo) + "/pulls/" + convert.toString($number), ""));
 }
 
@@ -1453,7 +1473,7 @@ export func createPullRequest(
     head as string,
     base as string,
     title as string,
-    body as string) {
+    body as string) as PullRequest {
     if (strings.trim($title) == "" or $head == "" or $base == "") {
         fail("a pull request needs a head, a base and a title");
     }
@@ -1479,7 +1499,7 @@ export func mergePullRequest(
     repo as string,
     number as int,
     style as string,
-    deleteBranch as bool) {
+    deleteBranch as bool) as null {
     if (not lists.contains(MERGE_STYLES, $style)) {
         fail("a merge style is one of " + strings.join(MERGE_STYLES, ", ") + ", got " +
             shown($style));
@@ -1538,7 +1558,7 @@ func releaseFrom(d as json.Value) {
  * @return {list of Release} the releases
  * @throws {ForgejoError} kind `"forgejo"` as `getAll`
  */
-export func releases(c as Client, repo as string) {
+export func releases(c as Client, repo as string) as list of Release {
     def out as list of Release init [];
     for (def d in getAll($c, repoPath($repo) + "/releases")) {
         $out[] = releaseFrom($d);
@@ -1555,7 +1575,7 @@ export func releases(c as Client, repo as string) {
  * @return {Release} the release
  * @throws {ForgejoError} kind `"forgejo"` when there is none or as `call`
  */
-export func release(c as Client, repo as string, tag as string) {
+export func release(c as Client, repo as string, tag as string) as Release {
     return releaseFrom(call($c, "GET", tagPath($repo, $tag), ""));
 }
 
@@ -1593,7 +1613,7 @@ export func createRelease(
     target as string,
     name as string,
     body as string,
-    isPrerelease as bool) {
+    isPrerelease as bool) as Release {
     segments($tag, "tag");
     def doc as string init objectOf(
         {
@@ -1614,7 +1634,7 @@ export func createRelease(
  * @param id {int} the release id
  * @throws {ForgejoError} kind `"forgejo"` as `call`
  */
-export func deleteRelease(c as Client, repo as string, id as int) {
+export func deleteRelease(c as Client, repo as string, id as int) as null {
     call($c, "DELETE", repoPath($repo) + "/releases/" + convert.toString($id), "");
 }
 
@@ -1635,7 +1655,7 @@ export func uploadAsset(
     repo as string,
     releaseId as int,
     name as string,
-    data as bytes) {
+    data as bytes) as Asset {
     if ($name == "" or strings.contains($name, "/") or regex.matches("[\\x00-\\x1f\\x7f]", $name)) {
         fail("an asset name holds no / or control characters, got " + shown($name));
     }
@@ -1733,7 +1753,15 @@ func fetchBytes(c as Client, url as string, maxBytes as int) {
                     convert.toString(MAX_REDIRECTS) + " redirects"
             };
         }
-        def next as string init uri.resolve($cur, strings.trim($r.headers["location"]));
+        def next as string init "";
+        try {
+            $next = uri.resolve($cur, strings.trim($r.headers["location"]));
+        } catch (e) {
+            failStatus(
+                "GET " + shownUrl($cur) + ": a redirect to no valid URL: " +
+                    shownUrl($r.headers["location"]),
+                $r.status);
+        }
         if (strings.startsWith($cur, "https://") and not strings.startsWith($next, "https://")) {
             failStatus(
                 "GET " + shownUrl($cur) + ": refused a redirect from https to " + shownUrl($next),
@@ -1743,9 +1771,14 @@ func fetchBytes(c as Client, url as string, maxBytes as int) {
         $hops = $hops + 1;
     }
     if ($r.status < 200 or $r.status >= 300) {
+        def text as string init "";
+        try {
+            $text = encoding.decode("utf-8", $r.body);
+        } catch (e) {
+            $text = "";
+        }
         failStatus(
-            "GET " + shownUrl($cur) + ": " +
-                failureText($r.status, $r.statusText, encoding.decode("utf-8", $r.body)),
+            "GET " + shownUrl($cur) + ": " + failureText($r.status, $r.statusText, $text),
             $r.status);
     }
     return $r.body;
@@ -1764,7 +1797,7 @@ func fetchBytes(c as Client, url as string, maxBytes as int) {
  *   `"limit"` for a file over `maxBytes` or more than five redirects; a
  *   network failure is kind `"net"` (a `net.NetError`)
  */
-export func downloadAsset(c as Client, asset as Asset, maxBytes as int) {
+export func downloadAsset(c as Client, asset as Asset, maxBytes as int) as bytes {
     if (not strings.startsWith($asset.downloadUrl, $c.url + "/")) {
         fail("the asset " + shown($asset.name) + " is not on " + $c.url + ": " +
             shown($asset.downloadUrl));
@@ -1780,7 +1813,7 @@ export func downloadAsset(c as Client, asset as Asset, maxBytes as int) {
  * @return {list of Branch} the branches
  * @throws {ForgejoError} kind `"forgejo"` as `getAll`
  */
-export func branches(c as Client, repo as string) {
+export func branches(c as Client, repo as string) as list of Branch {
     def out as list of Branch init [];
     for (def d in getAll($c, repoPath($repo) + "/branches")) {
         $out[] = Branch{
@@ -1800,7 +1833,7 @@ export func branches(c as Client, repo as string) {
  * @return {list of Tag} the tags
  * @throws {ForgejoError} kind `"forgejo"` as `getAll`
  */
-export func tags(c as Client, repo as string) {
+export func tags(c as Client, repo as string) as list of Tag {
     def out as list of Tag init [];
     for (def d in getAll($c, repoPath($repo) + "/tags")) {
         $out[] = Tag{
@@ -1824,7 +1857,7 @@ export func tags(c as Client, repo as string) {
  * @throws {ForgejoError} kind `"forgejo"` when it does not exist, or for a file
  *   over 64 MiB; a network failure is kind `"net"` (a `net.NetError`)
  */
-export func readFile(c as Client, repo as string, path as string, ref as string) {
+export func readFile(c as Client, repo as string, path as string, ref as string) as bytes {
     def url as string init $c.url + "/api/v1" + repoPath($repo) + "/media/" +
         segments($path, "file path");
     if ($ref != "") {
@@ -1852,7 +1885,7 @@ export func writeFile(
     path as string,
     data as bytes,
     message as string,
-    branch as string) {
+    branch as string) as string {
     if (strings.trim($message) == "") {
         fail("a commit needs a message");
     }
@@ -1954,7 +1987,7 @@ export func setCommitStatus(
     state as string,
     context as string,
     description as string,
-    targetUrl as string) {
+    targetUrl as string) as CommitStatus {
     if (not lists.contains(STATUS_STATES, $state)) {
         fail("a commit status is one of " + strings.join(STATUS_STATES, ", ") + ", got " +
             shown($state));
@@ -1982,7 +2015,7 @@ export func setCommitStatus(
  * @return {list of CommitStatus} the statuses
  * @throws {ForgejoError} kind `"forgejo"` as `getAll`
  */
-export func commitStatuses(c as Client, repo as string, ref as string) {
+export func commitStatuses(c as Client, repo as string, ref as string) as list of CommitStatus {
     segments($ref, "ref");
     def out as list of CommitStatus init [];
     def path as string init repoPath($repo) + "/commits/" + uri.encode($ref) + "/statuses";
@@ -2010,7 +2043,7 @@ export func commitStatuses(c as Client, repo as string, ref as string) {
  * @return {CombinedStatus} the combined status
  * @throws {ForgejoError} kind `"forgejo"` as `call`
  */
-export func combinedStatus(c as Client, repo as string, ref as string) {
+export func combinedStatus(c as Client, repo as string, ref as string) as CombinedStatus {
     segments($ref, "ref");
     def d as json.Value init call(
         $c,
@@ -2053,7 +2086,7 @@ func commitFrom(d as json.Value) {
  * @return {list of Commit} the commits
  * @throws {ForgejoError} kind `"forgejo"` as `getAll`
  */
-export func commits(c as Client, repo as string, ref as string, path as string) {
+export func commits(c as Client, repo as string, ref as string, path as string) as list of Commit {
     def query as string init repoPath($repo) + "/commits?stat=false&verification=false&files=false";
     if ($ref != "") {
         $query = $query + "&sha=" + uri.encode($ref);
@@ -2078,7 +2111,7 @@ export func commits(c as Client, repo as string, ref as string, path as string) 
  * @return {Commit} the commit
  * @throws {ForgejoError} kind `"forgejo"` when there is none, or as `call`
  */
-export func commit(c as Client, repo as string, sha as string) {
+export func commit(c as Client, repo as string, sha as string) as Commit {
     def path as string init repoPath($repo) + "/git/commits/" +
         uri.encode(checked($sha, "commit")) +
         "?stat=false&verification=false&files=false";
@@ -2101,7 +2134,7 @@ export func dispatchWorkflow(
     repo as string,
     workflow as string,
     ref as string,
-    inputs as map of string to string) {
+    inputs as map of string to string) as int {
     if ($ref == "") {
         fail("a workflow runs on a ref");
     }
@@ -2141,7 +2174,7 @@ func checkVariable(name as string) {
  * @param value {string} the value
  * @throws {ForgejoError} kind `"forgejo"` on a bad name, or as `call`
  */
-export func setSecret(c as Client, repo as string, name as string, value as string) {
+export func setSecret(c as Client, repo as string, name as string, value as string) as null {
     def path as string init repoPath($repo) + "/actions/secrets/" + checkVariable($name);
     call($c, "PUT", $path, objectOf({"data": $value}, {}));
 }
@@ -2154,7 +2187,7 @@ export func setSecret(c as Client, repo as string, name as string, value as stri
  * @param name {string} the secret's name
  * @throws {ForgejoError} kind `"forgejo"` as `call`
  */
-export func deleteSecret(c as Client, repo as string, name as string) {
+export func deleteSecret(c as Client, repo as string, name as string) as null {
     call($c, "DELETE", repoPath($repo) + "/actions/secrets/" + checkVariable($name), "");
 }
 
@@ -2166,7 +2199,7 @@ export func deleteSecret(c as Client, repo as string, name as string) {
  * @return {map of string to string} each variable's value by its name
  * @throws {ForgejoError} kind `"forgejo"` as `getAll`
  */
-export func variables(c as Client, repo as string) {
+export func variables(c as Client, repo as string) as map of string to string {
     def out as map of string to string init {};
     for (def d in getAll($c, repoPath($repo) + "/actions/variables")) {
         $out[field($d, "/name")] = field($d, "/data");
@@ -2183,7 +2216,7 @@ export func variables(c as Client, repo as string) {
  * @param value {string} the value
  * @throws {ForgejoError} kind `"forgejo"` on a bad name, or as `call`
  */
-export func setVariable(c as Client, repo as string, name as string, value as string) {
+export func setVariable(c as Client, repo as string, name as string, value as string) as null {
     def path as string init repoPath($repo) + "/actions/variables/" + checkVariable($name);
     try {
         call($c, "PUT", $path, objectOf({"name": $name, "value": $value}, {}));
@@ -2204,7 +2237,7 @@ export func setVariable(c as Client, repo as string, name as string, value as st
  * @param name {string} the variable's name
  * @throws {ForgejoError} kind `"forgejo"` as `call`
  */
-export func deleteVariable(c as Client, repo as string, name as string) {
+export func deleteVariable(c as Client, repo as string, name as string) as null {
     call($c, "DELETE", repoPath($repo) + "/actions/variables/" + checkVariable($name), "");
 }
 
@@ -2219,7 +2252,12 @@ export func deleteVariable(c as Client, repo as string, name as string) {
  * @return {Issue} the issue
  * @throws {ForgejoError} kind `"forgejo"` as `call`
  */
-export func editIssue(c as Client, repo as string, number as int, title as string, body as string) {
+export func editIssue(
+    c as Client,
+    repo as string,
+    number as int,
+    title as string,
+    body as string) as Issue {
     def doc as string init objectOf({"title": $title, "body": $body}, {});
     return issueFrom(call($c, "PATCH", issuePath($repo, $number), $doc));
 }
@@ -2234,7 +2272,11 @@ export func editIssue(c as Client, repo as string, number as int, title as strin
  * @return {Issue} the issue
  * @throws {ForgejoError} kind `"forgejo"` on a bad name, or as `call`
  */
-export func setAssignees(c as Client, repo as string, number as int, names as list of string) {
+export func setAssignees(
+    c as Client,
+    repo as string,
+    number as int,
+    names as list of string) as Issue {
     for (def name in $names) {
         checkOwner($name);
     }
@@ -2252,7 +2294,7 @@ export func setAssignees(c as Client, repo as string, number as int, names as li
  * @return {Issue} the issue
  * @throws {ForgejoError} kind `"forgejo"` as `call`
  */
-export func setMilestone(c as Client, repo as string, number as int, milestoneId as int) {
+export func setMilestone(c as Client, repo as string, number as int, milestoneId as int) as Issue {
     def doc as json.Value init json.set(json.decode('{}'), "/milestone", $milestoneId);
     return issueFrom(call($c, "PATCH", issuePath($repo, $number), json.encode($doc)));
 }
@@ -2273,7 +2315,7 @@ export func editPullRequest(
     repo as string,
     number as int,
     title as string,
-    body as string) {
+    body as string) as PullRequest {
     def doc as string init objectOf({"title": $title, "body": $body}, {});
     def path as string init repoPath($repo) + "/pulls/" + convert.toString($number);
     return pullFrom(call($c, "PATCH", $path, $doc));
@@ -2290,7 +2332,12 @@ export func editPullRequest(
  * @return {Release} the release
  * @throws {ForgejoError} kind `"forgejo"` as `call`
  */
-export func editRelease(c as Client, repo as string, id as int, name as string, body as string) {
+export func editRelease(
+    c as Client,
+    repo as string,
+    id as int,
+    name as string,
+    body as string) as Release {
     def doc as string init objectOf({"name": $name, "body": $body}, {});
     def path as string init repoPath($repo) + "/releases/" + convert.toString($id);
     return releaseFrom(call($c, "PATCH", $path, $doc));
@@ -2306,7 +2353,7 @@ export func editRelease(c as Client, repo as string, id as int, name as string, 
  * @return {Comment} the comment
  * @throws {ForgejoError} kind `"forgejo"` on an empty text, or as `call`
  */
-export func editComment(c as Client, repo as string, id as int, body as string) {
+export func editComment(c as Client, repo as string, id as int, body as string) as Comment {
     if (strings.trim($body) == "") {
         fail("a comment needs a text");
     }
@@ -2322,7 +2369,7 @@ export func editComment(c as Client, repo as string, id as int, body as string) 
  * @param id {int} the comment id
  * @throws {ForgejoError} kind `"forgejo"` as `call`
  */
-export func deleteComment(c as Client, repo as string, id as int) {
+export func deleteComment(c as Client, repo as string, id as int) as null {
     call($c, "DELETE", repoPath($repo) + "/issues/comments/" + convert.toString($id), "");
 }
 
@@ -2336,7 +2383,11 @@ export func deleteComment(c as Client, repo as string, id as int) {
  * @return {Repository} the repository
  * @throws {ForgejoError} kind `"forgejo"` as `call`
  */
-export func editRepository(c as Client, repo as string, description as string, website as string) {
+export func editRepository(
+    c as Client,
+    repo as string,
+    description as string,
+    website as string) as Repository {
     def doc as string init objectOf({"description": $description, "website": $website}, {});
     return repositoryFrom(call($c, "PATCH", repoPath($repo), $doc));
 }
@@ -2350,7 +2401,7 @@ export func editRepository(c as Client, repo as string, description as string, w
  * @return {Repository} the repository
  * @throws {ForgejoError} kind `"forgejo"` as `call`
  */
-export func setArchived(c as Client, repo as string, archived as bool) {
+export func setArchived(c as Client, repo as string, archived as bool) as Repository {
     def doc as string init objectOf({}, {"archived": $archived});
     return repositoryFrom(call($c, "PATCH", repoPath($repo), $doc));
 }
@@ -2364,7 +2415,7 @@ export func setArchived(c as Client, repo as string, archived as bool) {
  * @return {Repository} the repository
  * @throws {ForgejoError} kind `"forgejo"` on an empty name, or as `call`
  */
-export func setDefaultBranch(c as Client, repo as string, branch as string) {
+export func setDefaultBranch(c as Client, repo as string, branch as string) as Repository {
     segments($branch, "branch");
     return repositoryFrom(call(
         $c,
@@ -2403,7 +2454,7 @@ func labelFrom(d as json.Value, p as string) {
  * @return {list of Label} the labels
  * @throws {ForgejoError} kind `"forgejo"` as `getAll`
  */
-export func labels(c as Client, repo as string) {
+export func labels(c as Client, repo as string) as list of Label {
     def out as list of Label init [];
     for (def d in getAll($c, repoPath($repo) + "/labels")) {
         $out[] = labelFrom($d, "");
@@ -2428,7 +2479,7 @@ export func createLabel(
     repo as string,
     name as string,
     color as string,
-    description as string) {
+    description as string) as Label {
     if (strings.trim($name) == "") {
         fail("a label needs a name");
     }
@@ -2449,7 +2500,7 @@ export func createLabel(
  * @param id {int} the label id
  * @throws {ForgejoError} kind `"forgejo"` as `call`
  */
-export func deleteLabel(c as Client, repo as string, id as int) {
+export func deleteLabel(c as Client, repo as string, id as int) as null {
     call($c, "DELETE", repoPath($repo) + "/labels/" + convert.toString($id), "");
 }
 
@@ -2493,7 +2544,11 @@ func sendLabels(
  * @throws {ForgejoError} kind `"forgejo"` as `call`; Forgejo drops a name it does
  *   not know without an error, so check the labels returned
  */
-export func setIssueLabels(c as Client, repo as string, number as int, names as list of string) {
+export func setIssueLabels(
+    c as Client,
+    repo as string,
+    number as int,
+    names as list of string) as list of Label {
     return sendLabels($c, "PUT", $repo, $number, $names);
 }
 
@@ -2508,7 +2563,11 @@ export func setIssueLabels(c as Client, repo as string, number as int, names as 
  * @throws {ForgejoError} kind `"forgejo"` as `call`; Forgejo drops a name it does
  *   not know without an error, so check the labels returned
  */
-export func addIssueLabels(c as Client, repo as string, number as int, names as list of string) {
+export func addIssueLabels(
+    c as Client,
+    repo as string,
+    number as int,
+    names as list of string) as list of Label {
     return sendLabels($c, "POST", $repo, $number, $names);
 }
 
@@ -2524,14 +2583,16 @@ export func addIssueLabels(c as Client, repo as string, number as int, names as 
  * @param name {string} the label name
  * @throws {ForgejoError} kind `"forgejo"` as `call`
  */
-export func removeIssueLabel(c as Client, repo as string, number as int, name as string) {
+export func removeIssueLabel(c as Client, repo as string, number as int, name as string) as null {
     if (strings.trim($name) == "") {
         fail("a label needs a name");
     }
     def path as string init issuePath($repo, $number) + "/labels";
-    for (def d in getAll($c, $path)) {
-        if (field($d, "/name") == $name) {
-            call($c, "DELETE", $path + "/" + convert.toString(numberAt($d, "/id")), "");
+    # not getAll: this list is unpaged and without a total
+    def d as json.Value init call($c, "GET", $path, "");
+    for (def p in items($d, "")) {
+        if (field($d, $p + "/name") == $name) {
+            call($c, "DELETE", $path + "/" + convert.toString(numberAt($d, $p + "/id")), "");
             return;
         }
     }
@@ -2565,7 +2626,7 @@ func milestoneFrom(d as json.Value, p as string) {
  * @return {list of Milestone} the milestones
  * @throws {ForgejoError} kind `"forgejo"` as `getAll`
  */
-export func milestones(c as Client, repo as string, state as string) {
+export func milestones(c as Client, repo as string, state as string) as list of Milestone {
     def out as list of Milestone init [];
     for (def d in getAll($c, repoPath($repo) + "/milestones?state=" + checkState($state))) {
         $out[] = milestoneFrom($d, "");
@@ -2590,7 +2651,7 @@ export func createMilestone(
     repo as string,
     title as string,
     description as string,
-    dueOn as string) {
+    dueOn as string) as Milestone {
     if (strings.trim($title) == "") {
         fail("a milestone needs a title");
     }
@@ -2614,7 +2675,11 @@ export func createMilestone(
  * @return {Milestone} the milestone
  * @throws {ForgejoError} kind `"forgejo"` as `call`
  */
-export func setMilestoneClosed(c as Client, repo as string, id as int, closed as bool) {
+export func setMilestoneClosed(
+    c as Client,
+    repo as string,
+    id as int,
+    closed as bool) as Milestone {
     def state as string init "open";
     if ($closed) {
         $state = "closed";
@@ -2631,7 +2696,7 @@ export func setMilestoneClosed(c as Client, repo as string, id as int, closed as
  * @param id {int} the milestone id
  * @throws {ForgejoError} kind `"forgejo"` as `call`
  */
-export func deleteMilestone(c as Client, repo as string, id as int) {
+export func deleteMilestone(c as Client, repo as string, id as int) as null {
     call($c, "DELETE", repoPath($repo) + "/milestones/" + convert.toString($id), "");
 }
 
@@ -2660,7 +2725,7 @@ func branchFrom(d as json.Value) {
  * @return {Branch} the new branch
  * @throws {ForgejoError} kind `"forgejo"` on a bad name, or when it exists (HTTP 409)
  */
-export func createBranch(c as Client, repo as string, name as string, from as string) {
+export func createBranch(c as Client, repo as string, name as string, from as string) as Branch {
     segments($name, "branch");
     def doc as string init objectOf({"new_branch_name": $name, "old_ref_name": $from}, {});
     return branchFrom(call($c, "POST", repoPath($repo) + "/branches", $doc));
@@ -2675,7 +2740,7 @@ export func createBranch(c as Client, repo as string, name as string, from as st
  * @throws {ForgejoError} kind `"forgejo"` when it is protected or the default
  *   branch, or as `call`
  */
-export func deleteBranch(c as Client, repo as string, name as string) {
+export func deleteBranch(c as Client, repo as string, name as string) as null {
     call($c, "DELETE", repoPath($repo) + "/branches/" + segments($name, "branch"), "");
 }
 
@@ -2696,7 +2761,7 @@ export func createTag(
     repo as string,
     name as string,
     target as string,
-    message as string) {
+    message as string) as Tag {
     segments($name, "tag");
     def doc as string init objectOf(
         {"tag_name": $name, "target": $target, "message": $message},
@@ -2717,7 +2782,7 @@ export func createTag(
  * @param name {string} the tag
  * @throws {ForgejoError} kind `"forgejo"` when it is protected, or as `call`
  */
-export func deleteTag(c as Client, repo as string, name as string) {
+export func deleteTag(c as Client, repo as string, name as string) as null {
     segments($name, "tag");
     call($c, "DELETE", repoPath($repo) + "/tags/" + uri.encode($name), "");
 }
@@ -2739,7 +2804,7 @@ export func deleteFile(
     repo as string,
     path as string,
     message as string,
-    branch as string) {
+    branch as string) as string {
     if (strings.trim($message) == "") {
         fail("a commit needs a message");
     }
@@ -2767,7 +2832,11 @@ export func deleteFile(
  * @throws {ForgejoError} kind `"forgejo"` when it does not exist or is a file, or
  *   as `call`
  */
-export func listDirectory(c as Client, repo as string, path as string, ref as string) {
+export func listDirectory(
+    c as Client,
+    repo as string,
+    path as string,
+    ref as string) as list of Entry {
     def url as string init repoPath($repo) + "/contents";
     if ($path != "") {
         $url = $url + "/" + segments($path, "directory");
@@ -2841,7 +2910,7 @@ export func reviewPullRequest(
     repo as string,
     number as int,
     event as string,
-    body as string) {
+    body as string) as Review {
     if (not lists.contains(REVIEW_EVENTS, $event)) {
         fail("a review is APPROVED, REQUEST_CHANGES or COMMENT, got " + shown($event));
     }
@@ -2861,7 +2930,7 @@ export func reviewPullRequest(
  * @return {list of Review} the reviews
  * @throws {ForgejoError} kind `"forgejo"` as `getAll`
  */
-export func reviews(c as Client, repo as string, number as int) {
+export func reviews(c as Client, repo as string, number as int) as list of Review {
     def out as list of Review init [];
     for (def d in getAll($c, pullPath($repo, $number) + "/reviews")) {
         $out[] = reviewFrom($d, "");
@@ -2878,7 +2947,11 @@ export func reviews(c as Client, repo as string, number as int) {
  * @param names {list of string} the user names
  * @throws {ForgejoError} kind `"forgejo"` on a bad name, or as `call`
  */
-export func requestReviewers(c as Client, repo as string, number as int, names as list of string) {
+export func requestReviewers(
+    c as Client,
+    repo as string,
+    number as int,
+    names as list of string) as null {
     if (len($names) == 0) {
         fail("a review request names a reviewer");
     }
@@ -2898,7 +2971,7 @@ export func requestReviewers(c as Client, repo as string, number as int, names a
  * @return {list of ChangedFile} the files
  * @throws {ForgejoError} kind `"forgejo"` as `getAll`
  */
-export func pullRequestFiles(c as Client, repo as string, number as int) {
+export func pullRequestFiles(c as Client, repo as string, number as int) as list of ChangedFile {
     def out as list of ChangedFile init [];
     for (def d in getAll($c, pullPath($repo, $number) + "/files")) {
         $out[] = ChangedFile{
@@ -2940,7 +3013,7 @@ func hookFrom(d as json.Value) {
  * @return {list of Hook} the webhooks
  * @throws {ForgejoError} kind `"forgejo"` as `getAll`
  */
-export func hooks(c as Client, repo as string) {
+export func hooks(c as Client, repo as string) as list of Hook {
     def out as list of Hook init [];
     for (def d in getAll($c, repoPath($repo) + "/hooks")) {
         $out[] = hookFrom($d);
@@ -2966,7 +3039,7 @@ export func createHook(
     repo as string,
     url as string,
     secret as string,
-    events as list of string) {
+    events as list of string) as Hook {
     if (not regex.matches("^https?://[^\\s]+$", $url)) {
         fail("a webhook URL is http:// or https://, got " + shown($url));
     }
@@ -2990,7 +3063,7 @@ export func createHook(
  * @param id {int} the hook id
  * @throws {ForgejoError} kind `"forgejo"` as `call`
  */
-export func deleteHook(c as Client, repo as string, id as int) {
+export func deleteHook(c as Client, repo as string, id as int) as null {
     call($c, "DELETE", repoPath($repo) + "/hooks/" + convert.toString($id), "");
 }
 
@@ -3002,7 +3075,7 @@ export func deleteHook(c as Client, repo as string, id as int) {
  * @return {list of User} the collaborators
  * @throws {ForgejoError} kind `"forgejo"` as `getAll`
  */
-export func collaborators(c as Client, repo as string) {
+export func collaborators(c as Client, repo as string) as list of User {
     def out as list of User init [];
     for (def d in getAll($c, repoPath($repo) + "/collaborators")) {
         $out[] = userFrom($d, "");
@@ -3019,7 +3092,11 @@ export func collaborators(c as Client, repo as string) {
  * @param permission {string} `read`, `write` or `admin`
  * @throws {ForgejoError} kind `"forgejo"` on another permission, or as `call`
  */
-export func addCollaborator(c as Client, repo as string, name as string, permission as string) {
+export func addCollaborator(
+    c as Client,
+    repo as string,
+    name as string,
+    permission as string) as null {
     if (not lists.contains(["read", "write", "admin"], $permission)) {
         fail("a permission is read, write or admin, got " + shown($permission));
     }
@@ -3035,7 +3112,7 @@ export func addCollaborator(c as Client, repo as string, name as string, permiss
  * @param name {string} the user
  * @throws {ForgejoError} kind `"forgejo"` as `call`
  */
-export func removeCollaborator(c as Client, repo as string, name as string) {
+export func removeCollaborator(c as Client, repo as string, name as string) as null {
     call($c, "DELETE", repoPath($repo) + "/collaborators/" + checkOwner($name), "");
 }
 
@@ -3051,7 +3128,11 @@ export func removeCollaborator(c as Client, repo as string, name as string) {
  * @return {Repository} the fork
  * @throws {ForgejoError} kind `"forgejo"` on a bad name, or as `call`
  */
-export func forkRepository(c as Client, repo as string, organization as string, name as string) {
+export func forkRepository(
+    c as Client,
+    repo as string,
+    organization as string,
+    name as string) as Repository {
     if ($organization != "") {
         checkOwner($organization);
     }
@@ -3071,7 +3152,7 @@ export func forkRepository(c as Client, repo as string, organization as string, 
  * @throws {ForgejoError} kind `"forgejo"` on an empty query, or as `call`
  * @throws {Error} kind `"limit"` past `MAX_PAGES` pages
  */
-export func searchRepositories(c as Client, query as string) {
+export func searchRepositories(c as Client, query as string) as list of Repository {
     if (strings.trim($query) == "") {
         fail("a search needs a query");
     }
@@ -3116,7 +3197,7 @@ export func searchRepositories(c as Client, query as string) {
  * @return {Release} the release
  * @throws {ForgejoError} kind `"forgejo"` when there is none (HTTP 404), or as `call`
  */
-export func latestRelease(c as Client, repo as string) {
+export func latestRelease(c as Client, repo as string) as Release {
     return releaseFrom(call($c, "GET", repoPath($repo) + "/releases/latest", ""));
 }
 
@@ -3129,7 +3210,7 @@ export func latestRelease(c as Client, repo as string) {
  * @param assetId {int} the asset id
  * @throws {ForgejoError} kind `"forgejo"` as `call`
  */
-export func deleteAsset(c as Client, repo as string, releaseId as int, assetId as int) {
+export func deleteAsset(c as Client, repo as string, releaseId as int, assetId as int) as null {
     def path as string init repoPath($repo) + "/releases/" + convert.toString($releaseId) +
         "/assets/" +
         convert.toString($assetId);
@@ -3137,8 +3218,7 @@ export func deleteAsset(c as Client, repo as string, releaseId as int, assetId a
 }
 
 /**
- * The type of a node, `missing` when the pointer does not resolve. Jennifer
- * 0.25.0's `json.typeOf` throws for a missing member instead.
+ * The type of a node, `missing` when the pointer does not resolve.
  *
  * @param v {json.Value} the document
  * @param ptr {string} the pointer; "" for the root
@@ -3166,7 +3246,8 @@ func field(v as json.Value, ptr as string) {
     if ($kind == "string") {
         return json.asString($v, $ptr);
     } elseif ($kind == "int") {
-        return convert.toString(json.asInt($v, $ptr));
+        # json.encode, not asInt: an int may be past 64 bits
+        return json.encode(json.get($v, $ptr));
     } elseif ($kind == "float") {
         return convert.toString(json.asFloat($v, $ptr));
     } elseif ($kind == "bool") {
@@ -3184,13 +3265,22 @@ func field(v as json.Value, ptr as string) {
  * @param v {json.Value} the document
  * @param ptr {string} the pointer
  * @return {int} the number; 0 for absent, `null` or not numeric
+ * @throws {ForgejoError} kind `"forgejo"` on a number past 64 bits
  */
 func numberAt(v as json.Value, ptr as string) {
     def kind as string init kindAt($v, $ptr);
     if ($kind == "int") {
-        return json.asInt($v, $ptr);
+        try {
+            return json.asInt($v, $ptr);
+        } catch (e) {
+            fail("the reply's " + shown($ptr) + " is an integer past 64 bits");
+        }
     } elseif ($kind == "float") {
-        return math.trunc(json.asFloat($v, $ptr));
+        try {
+            return math.trunc(json.asFloat($v, $ptr));
+        } catch (e) {
+            fail("the reply's " + shown($ptr) + " is a number past 64 bits");
+        }
     } elseif ($kind == "string") {
         try {
             return convert.toInt(strings.trim(json.asString($v, $ptr)));

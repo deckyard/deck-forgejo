@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: LGPL-3.0-only
 # SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev>
-# pragma-jennifer-version: >=0.28.0
+# pragma-jennifer-version: >=0.29.0
 
 /**
  * White-box tests for forgejo: jennifer test src/forgejo_test.j
@@ -39,8 +39,7 @@ def struct Fake {
 };
 
 /**
- * The query parameters the deck sends. Not `httpd.rawQuery`: 0.25.0 does not
- * have it.
+ * The query parameters the deck sends.
  *
  * @param req {httpd.Request} the request
  * @return {map of string to string} the parameters that are set
@@ -215,6 +214,24 @@ func testBaseUrl() {
         missed();
     } catch (e) {
         testing.assertEqual(messageOf($e), "forgejo: the host is empty");
+    }
+    for (def bad in ["ftp://x", "https://x//y", "x?y", "x#y", "https://a b"]) {
+        try {
+            client($bad);
+            missed();
+        } catch (e) {
+            testing.assertContains(messageOf($e), "an address");
+        }
+    }
+    # a password in the address stays out of the message
+    for (def bad in ["http://localhost:s3c/ret@evil.example", "ada:s3c/ret@x"]) {
+        try {
+            client($bad);
+            missed();
+        } catch (e) {
+            testing.assertContains(messageOf($e), "***@");
+            testing.assertFalse(strings.contains($e.message, "s3c/ret"));
+        }
     }
 }
 
@@ -602,6 +619,46 @@ func testDownloadRedirectLimit() {
     httpd.shutdown($inst);
 }
 
+# A refusal whose body is not UTF-8 keeps its status and the deck's kind, and a
+# Location that is no URL is the deck's error.
+func testDownloadRefusals() {
+    def inst as httpd.Server init httpd.listen("127.0.0.1:0");
+    def t as task of null init spawn {
+        def req as httpd.Request init httpd.accept($inst);
+        httpd.respond($req, 404, encoding.fromText("hex", "6e6f6e20e9"));
+        hop($inst, "http://[x", "");
+    };
+    def c as Client init client("http://" + httpd.address($inst));
+    try {
+        readFile($c, "me/app", "a.txt", "");
+        missed();
+    } catch (e) {
+        testing.assertContains(messageOf($e), "HTTP 404");
+        testing.assertEqual($e.status, 404);
+    }
+    try {
+        readFile($c, "me/app", "a.txt", "");
+        missed();
+    } catch (e) {
+        testing.assertContains(messageOf($e), "a redirect to no valid URL");
+    }
+    task.wait($t);
+    httpd.shutdown($inst);
+}
+
+# An issue's labels come unpaged and without a total: one read, however many.
+func testRemoveLabelOfAnIssueWithManyLabels() {
+    def all as list of string init [];
+    for (def i in 1..61) {
+        $all[] = '{"id":' + convert.toString($i) + ',"name":"l' + convert.toString($i) + '"}';
+    }
+    def f as Fake init fake([ok("[" + strings.join($all, ",") + "]"), ok("")]);
+    removeIssueLabel(tokenClient($f), "me/app", 12, "l60");
+    def seen as list of Seen init finish($f);
+    testing.assertEqual($seen[1].method, "DELETE");
+    testing.assertEqual($seen[1].path, "/api/v1/repos/me/app/issues/12/labels/60");
+}
+
 func testPullRequestHeadRepo() {
     def own as string init strings.replace(
         PULL,
@@ -748,6 +805,17 @@ func testReaders() {
     testing.assertEqual(countOf("52"), 52);
     testing.assertEqual(countOf("x"), 0);
     testing.assertEqual(objectOf({"a": "1", "b": ""}, {"c": true}), '{"a":"1","c":true}');
+    testing.assertEqual(
+        field(json.decode('{"n":18446744073709551615}'), "/n"),
+        "18446744073709551615");
+    for (def past in ['{"n":18446744073709551615}', '{"n":1e300}']) {
+        try {
+            numberAt(json.decode($past), "/n");
+            missed();
+        } catch (e) {
+            testing.assertContains(messageOf($e), "past 64 bits");
+        }
+    }
 }
 
 func testCommitStatuses() {
@@ -795,8 +863,10 @@ func testCommitStatusesNewestFirstById() {
     def f as Fake init fake([
         pageOf(
             '[{"id":5,"context":"e","status":"success","created_at":"2026-11-14T04:10:29+01:00"},' +
-                '{"id":3,"context":"c","status":"pending","created_at":"2026-11-14T04:09:23+01:00"},' +
-                '{"id":4,"context":"d","status":"pending","created_at":"2026-11-14T04:09:23+01:00"}]',
+                '{"id":3,"context":"c","status":"pending",' +
+                '"created_at":"2026-11-14T04:09:23+01:00"},' +
+                '{"id":4,"context":"d","status":"pending",' +
+                '"created_at":"2026-11-14T04:09:23+01:00"}]',
             1),
         pageOf('[{"context":"x","status":"success"}]', 1),
         pageOf(
