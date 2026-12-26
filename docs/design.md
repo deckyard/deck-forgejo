@@ -1,6 +1,3 @@
-<!-- SPDX-License-Identifier: LGPL-3.0-only -->
-<!-- SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev> -->
-
 # Design
 
 ## Scope
@@ -115,14 +112,14 @@ A helper that receives a caught deck error is typed `ForgejoError`, not
 
 - `edit*` verbs cannot clear a string field.
 - A Forgejo lightweight tag reports its commit's message as the tag message.
-- Bodies are read whole; large downloads wait for streaming responses in
-  `http` (M30.9).
+- Bodies are read whole; streaming large downloads needs `http.openStream`
+  (0.29.0), which the deck does not use yet.
 
 ## Dependencies on the interpreter
 
-Floor `>=0.28.0` (the calls 0.29.0 removes are replaced by their 0.28.0 forms), capability `net`, for the UTF-8 codecs of
-`encoding.encode` / `decode` and `strings.replicate`; the example also uses
-`os.hasEnv` (0.26.0). It uses the bundled
-`http`, `multipart` and `uri` modules. From `jennifer`'s milestones: M28.57
-(the error conventions) and M28.65 (transport failures as `net.NetError`,
-kind `"net"`, which the deck passes on).
+Floor `>=0.29.0`, capability `net`: declared return types need 0.29.0,
+`http.sendBytes` 0.28.0; the example also
+uses `os.hasEnv`. It uses the bundled `http`, `multipart` and `uri` modules.
+From `jennifer`'s milestones: M28.57 (the error conventions) and M28.65
+(transport failures as `net.NetError`, kind `"net"`, which the deck passes
+on).

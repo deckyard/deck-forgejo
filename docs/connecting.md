@@ -1,6 +1,3 @@
-<!-- SPDX-License-Identifier: LGPL-3.0-only -->
-<!-- SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev> -->
-
 # Connecting
 
 ## The address
@@ -13,6 +10,9 @@ def c as forgejo.Client init forgejo.client("codeberg.org");
 $c = forgejo.client("https://example.com/git");     # Forgejo at /git
 $c = forgejo.client("http://localhost:3000");       # a local test instance
 ```
+
+An address with a user name or password in it, a query or a fragment, or
+another scheme than http(s) is refused: the token goes in with `withToken`.
 
 A self-hosted instance with its own CA is trusted with `withCaCert`;
 `withInsecure` turns certificate checking off.
