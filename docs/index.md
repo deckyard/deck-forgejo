@@ -1,6 +1,3 @@
-<!-- SPDX-License-Identifier: LGPL-3.0-only -->
-<!-- SPDX-FileCopyrightText: Copyright (C) 2026 mplx <mplx@jennifer-lang.dev> -->
-
 # @deckyard/forgejo
 
 A client for the [Forgejo™](https://forgejo.org/) REST API, the API of
@@ -65,7 +62,7 @@ kind `"net"`: the `net.NetError` that `http` threw, passed on unchanged, so
 
 ## Requirements
 
-Jennifer 0.28.0 or newer, the default `jennifer` binary, and the `net`
+Jennifer 0.29.0 or newer, the default `jennifer` binary, and the `net`
 capability.
 
 ## Trademarks

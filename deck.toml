@@ -1,6 +1,6 @@
 [package]
 name = "@deckyard/forgejo"
-version = "0.6.0"
+version = "0.7.0"
 description = "A client for the Forgejo REST API: repositories, issues, pull requests, releases with assets, branches, tags and files"
 license = "LGPL-3.0-only"
 authors = ["mplx <mplx@jennifer-lang.dev>"]
@@ -18,4 +18,4 @@ manual = "https://deckyard.github.io/deck-forgejo/"
 # (the positional request calls are removed in 0.29.0).
 # Only the default binary: `jennifer-tiny` has no `net` capability.
 [engines]
-jennifer = ">=0.28.0"
+jennifer = ">=0.29.0"
