@@ -9,6 +9,7 @@
  * `httpd` server on a loopback port that answers with canned Forgejo replies
  * and hands back what it received.
  */
+use binary;
 use httpd;
 use net;
 use task;
@@ -184,6 +185,38 @@ func messageOf(e as ForgejoError) {
  */
 func missed() {
     throw Error{kind: "test", message: "the call did not fail"};
+}
+
+/**
+ * Answer requests with raw bytes, one connection each, so a reply can be one
+ * `httpd` would not send.
+ *
+ * @param srv {net.Listener} the listening socket
+ * @param replies {list of bytes} the replies
+ */
+func rawReplies(srv as net.Listener, replies as list of bytes) {
+    for (def reply in $replies) {
+        def conn as net.Conn init net.accept($srv);
+        net.readBytes($conn, 65536);
+        net.writeBytes($conn, $reply);
+        # Read on until the client closes: closing with a part of the request
+        # unread would reset the connection.
+        net.readAll($conn);
+        net.close($conn);
+    }
+    net.close($srv);
+}
+
+/**
+ * A reply whose body is not UTF-8, as raw bytes.
+ *
+ * @param head {string} the status code and reason
+ * @return {bytes} the reply
+ */
+func latinReply(head as string) {
+    return binary.concat(
+        encoding.encode("utf-8", "HTTP/1.1 " + $head + "\r\nContent-Length: 3\r\n\r\n"),
+        encoding.fromText("hex", "fffefa"));
 }
 
 def const REPO as string init '{"id":7,"owner":{"login":"me"},"name":"app","full_name":"me/app",' +
@@ -419,6 +452,33 @@ func testGetAllWithoutATotal() {
         testing.assertEqual(messageOf($e), "forgejo: GET /user/repos: the reply is not a list");
     }
     finish($g);
+}
+
+# A total that is no number says nothing about where the list ends.
+func testUnreadableTotalIsRefused() {
+    for (def total in ["abc", "-1", "5.5", "99999999999999999999"]) {
+        def bad as Reply init Reply{status: 200, total: $total, body: entries(50)};
+        def f as Fake init fake([$bad]);
+        try {
+            getAll(tokenClient($f), "/pages");
+            missed();
+        } catch (e) {
+            testing.assertEqual(
+                messageOf($e),
+                "forgejo: GET /pages: X-Total-Count is not a number: \"" + $total + "\"");
+        }
+        finish($f);
+        def g as Fake init fake([
+            Reply{status: 200, total: $total, body: '{"data":[' + REPO + ']}'}
+        ]);
+        try {
+            searchRepositories(tokenClient($g), "app");
+            missed();
+        } catch (e) {
+            testing.assertContains(messageOf($e), "forgejo: GET /repos/search: X-Total-Count");
+        }
+        finish($g);
+    }
 }
 
 func testRepositories() {
@@ -802,8 +862,7 @@ func testReaders() {
     testing.assertTrue(flag($d, "/c"));
     testing.assertFalse(flag($d, "/missing"));
     testing.assertEqual(items($d, "/l"), ["/l/0", "/l/1"]);
-    testing.assertEqual(countOf("52"), 52);
-    testing.assertEqual(countOf("x"), 0);
+    testing.assertEqual(countOf("52", "GET /x"), 52);
     testing.assertEqual(objectOf({"a": "1", "b": ""}, {"c": true}), '{"a":"1","c":true}');
     testing.assertEqual(
         field(json.decode('{"n":18446744073709551615}'), "/n"),
@@ -964,6 +1023,29 @@ func testActions() {
         } catch (e) {
             testing.assertContains(messageOf($e), "a secret or variable name");
         }
+    }
+}
+
+# A workflow's inputs go out as given: empty values, and names that hold the
+# characters a JSON pointer reserves.
+func testDispatchInputsAreSentAsGiven() {
+    def f as Fake init fake([ok('{"id":1}'), ok('{"id":2}')]);
+    def c as Client init tokenClient($f);
+    def inputs as map of string to string init {"empty": "", "a/b": "slash", "til~de": "x"};
+    dispatchWorkflow($c, "me/app", "release.yml", "main", $inputs);
+    dispatchWorkflow($c, "me/app", "release.yml", "main", {});
+    def seen as list of Seen init finish($f);
+    def sent as json.Value init bodyOf($seen[0]);
+    testing.assertEqual(json.length($sent, "/inputs"), 3);
+    testing.assertEqual(json.asString($sent, "/inputs/empty"), "");
+    testing.assertEqual(json.asString($sent, "/inputs/a~1b"), "slash");
+    testing.assertEqual(json.asString($sent, "/inputs/til~0de"), "x");
+    testing.assertEqual(json.encode(json.get(bodyOf($seen[1]), "/inputs")), '{}');
+    try {
+        dispatchWorkflow($c, "me/app", "release.yml", "main", {"": "x"});
+        missed();
+    } catch (e) {
+        testing.assertEqual(messageOf($e), "forgejo: a workflow input has a name");
     }
 }
 
@@ -1270,6 +1352,79 @@ func testNetErrorsPassOn() {
             testing.assertFalse($ne.sent);
         }
     }
+}
+
+# What `http` refuses itself (a malformed reply, a body that is not UTF-8) is
+# the deck's error, from every kind of request.
+func testMalformedRepliesAreTheDecksError() {
+    def garbage as bytes init encoding.encode("utf-8", "NOT-HTTP nonsense\r\n\r\n");
+    def srv as net.Listener init net.listen("127.0.0.1:0");
+    def c as Client init withToken(client("http://" + net.address($srv)), "t0k3n");
+    def t as task of null init spawn {
+        rawReplies(
+            $srv,
+            [
+                $garbage,
+                $garbage,
+                $garbage,
+                latinReply("502 Bad Gateway"),
+                latinReply("502 Bad Gateway")
+            ]);
+    };
+    def data as bytes init encoding.encode("utf-8", "x");
+    def cases as list of list of string init [
+        ["call", "GET /version: "],
+        ["readFile", "GET \"http://"],
+        ["uploadAsset", "POST /repos/me/app/releases/1/assets?name=a.zip: "],
+        ["call", "GET /version: "],
+        ["uploadAsset", "POST /repos/me/app/releases/1/assets?name=a.zip: "]
+    ];
+    for (def i in 0..len($cases)) {
+        try {
+            if ($cases[$i][0] == "call") {
+                version($c);
+            } elseif ($cases[$i][0] == "readFile") {
+                readFile($c, "me/app", "README.md", "");
+            } else {
+                uploadAsset($c, "me/app", 1, "a.zip", $data);
+            }
+            missed();
+        } catch (e) {
+            testing.assertContains(messageOf($e), "forgejo: " + $cases[$i][1]);
+            if ($i < 3) {
+                testing.assertEqual($e.status, 0);
+            } else {
+                testing.assertContains($e.message, "not valid UTF-8");
+            }
+            if ($i == 4) {
+                testing.assertEqual($e.status, 502);
+            }
+        }
+    }
+    task.wait($t);
+}
+
+# A negative cap is none, 0 is `http`'s default.
+func testNegativeCapIsNoLimit() {
+    def tls as net.TLSOptions;
+    testing.assertEqual(httpOptions(1, -1, $tls).maxBytes, math.MAX_INT);
+    testing.assertEqual(httpOptions(1, 0, $tls).maxBytes, 0);
+    testing.assertEqual(httpOptions(1, 7, $tls).maxBytes, 7);
+    def srv as httpd.Server init httpd.listen("127.0.0.1:0");
+    def t as task of string init spawn {
+        return hop($srv, "", "content");
+    };
+    def c as Client init client("http://" + httpd.address($srv));
+    def asset as Asset init Asset{
+        id: 1,
+        name: "x",
+        size: 7,
+        downloads: 0,
+        downloadUrl: $c.url + "/attachments/x"
+    };
+    testing.assertEqual(encoding.decode("utf-8", downloadAsset($c, $asset, -1)), "content");
+    task.wait($t);
+    httpd.shutdown($srv);
 }
 
 # Plain http goes only to this machine unless withPlainHttp allows another;

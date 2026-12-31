@@ -36,13 +36,16 @@ Out of scope:
   that read an absent or `null` member as the zero value and accept numbers
   sent as strings, since Forgejo and Gitea versions differ in what they omit.
   Request bodies leave out empty string fields, so the `edit*` verbs take
-  `""` as "keep" and cannot clear a field.
+  `""` as "keep" and cannot clear a field. The inputs of `dispatchWorkflow`
+  are the caller's: an empty one is sent, or the workflow would run with its
+  default.
 - **Only reads are retried.** `withRetries` applies to GETs answered 429 or
   5xx, with a 500 ms backoff. Writes are never retried, as they need not be
   idempotent, and a network failure is never retried by the deck.
 - **Paging.** `getAll` pages with `limit` `PAGE_SIZE` (50), stops at
   `X-Total-Count`, else at a short page, and refuses to go past `MAX_PAGES`
-  (1000).
+  (1000). An `X-Total-Count` that is not a number is an error: read as anything
+  else it would cut the list short without a sign.
 - **Byte transfers bypass the JSON path.** `uploadAsset` sends a multipart
   body; `readFile` reads through `/media/`, so LFS files come back as
   content; `downloadAsset` and `readFile` take a size cap (0 for 64 MiB) and
@@ -76,7 +79,10 @@ past the JSON decoder's caps, more than five redirects, or paging past
 unreachable, DNS, TLS) passes on unchanged as the `net.NetError` (kind
 `"net"`) that `http` threw, with its `op`, `reason`, `sent` and `replied`. A
 cancelled task passes on unchanged too. Any other transport failure is a
-`ForgejoError` with status 0.
+`ForgejoError`: a malformed reply or a refused request (kind `"http"` in
+`http`) with status 0, a body that is not UTF-8 with the reply's status. Before
+`jennifer` 0.31.0 `http` does not hand that status over, so it is 0 there for
+the JSON calls.
 
 A helper that receives a caught deck error is typed `ForgejoError`, not
 `Error`.

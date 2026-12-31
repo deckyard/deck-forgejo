@@ -473,7 +473,7 @@ def const LOOPBACK as list of string init ["127.0.0.1", "localhost", "[::1]"];
  * @field message {string} `forgejo: ` and what failed, for a refused request
  *   `<verb> <path>: HTTP <status>: <reason>`
  * @field status {int} the HTTP status the instance answered (401, 403, 404, 409, 422, ...); 0 when
- *   no answer was read or the failure is a local check
+ *   no complete answer was read or the failure is a local check
  */
 export def struct ForgejoError {
     kind as string,
@@ -495,8 +495,9 @@ func failStatus(message as string, status as int) {
 # and a connection closed under the call "closed", with the request in front
 # of the cause; a cancelled task is passed on as it is; anything else is a
 # ForgejoError with status 0. The message is `forgejo: <verb> <path>: <cause>`.
-# A network failure (kind "net", a net.NetError) never gets here: the
-# callers pass it on first, since a parameter typed Error refuses that struct.
+# A network failure (kind "net", a net.NetError) and http's own error (kind
+# "http", an http.HttpError since jennifer 0.31.0) never get here: the callers
+# handle them first, since a parameter typed Error refuses a struct.
 func failTransport(what as string, e as Error) {
     if ($e.kind == "cancelled") {
         throw $e;
@@ -859,6 +860,17 @@ func exchange(c as Client, method as string, path as string, body as string) {
         if ($e.kind == "net") {
             throw $e;
         }
+        # a malformed reply or a refused request: an http.HttpError with the
+        # status, a plain Error without one before jennifer 0.31.0
+        if ($e.kind == "http") {
+            def status as int init 0;
+            try {
+                $status = $e.status;
+            } catch (absent) {
+                $status = 0;
+            }
+            failStatus($verb + " " + $path + ": " + plain($e.message, REASON), $status);
+        }
         failTransport($verb + " " + $path, $e);
     }
     if ($r.status < 200 or $r.status >= 300) {
@@ -960,7 +972,8 @@ export func call(c as Client, method as string, path as string, body as string) 
  * @param path {string} the path under `/api/v1`, query string allowed;
  *   `page` and `limit` are added
  * @return {list of json.Value} the entries
- * @throws {ForgejoError} kind `"forgejo"` as `call`, or when an answer is not a list
+ * @throws {ForgejoError} kind `"forgejo"` as `call`, or when an answer is not a list or
+ *   its `X-Total-Count` is not a number
  * @throws {Error} kind `"limit"` past `MAX_PAGES` pages
  */
 export func getAll(c as Client, path as string) as list of json.Value {
@@ -996,7 +1009,7 @@ export func getAll(c as Client, path as string) as list of json.Value {
         if ($n == 0) {
             $more = false;
         } elseif ($total != "") {
-            $more = len($out) < countOf($total);
+            $more = len($out) < countOf($total, "GET " + $path);
         } else {
             $more = $n >= PAGE_SIZE;
         }
@@ -1006,17 +1019,18 @@ export func getAll(c as Client, path as string) as list of json.Value {
 }
 
 /**
- * The count in an `X-Total-Count` header.
+ * The count in an `X-Total-Count` header. Anything but digits is refused: a
+ * guess would cut the list short.
  *
  * @param text {string} the header
- * @return {int} the count; 0 when it is not a number
+ * @param what {string} the request, for the error message
+ * @return {int} the count
  */
-func countOf(text as string) {
-    try {
+func countOf(text as string, what as string) {
+    if (regex.matches('^[0-9]{1,18}$', $text)) {
         return convert.toInt($text);
-    } catch (e) {
-        return 0;
     }
+    fail($what + ": X-Total-Count is not a number: " + shown($text));
     return 0;
 }
 
@@ -1667,21 +1681,25 @@ export func uploadAsset(
     checkPlain($c);
     def headers as map of string to string init authHeaders($c);
     $headers["Content-Type"] = $built.contentType;
-    def r as http.Response;
+    def raw as http.BytesResponse;
     try {
-        $r = textResponse(http.sendBytes(
+        $raw = http.sendBytes(
             "POST",
             $c.url + "/api/v1" + $path,
             $headers,
             $built.body,
-            httpOptions(idleMs($c), 0, $c.tls)));
+            httpOptions(idleMs($c), 0, $c.tls));
     } catch (e) {
         # a network failure is a net.NetError: passed on with its fields
         if ($e.kind == "net") {
             throw $e;
         }
+        if ($e.kind == "http") {
+            fail("POST " + $path + ": " + plain($e.message, REASON));
+        }
         failTransport("POST " + $path, $e);
     }
+    def r as http.Response init textResponse($raw, "POST " + $path);
     if ($r.status < 200 or $r.status >= 300) {
         failStatus(
             "POST " + $path + ": " + failureText($r.status, $r.statusText, $r.body),
@@ -1739,6 +1757,9 @@ func fetchBytes(c as Client, url as string, maxBytes as int) {
             # a network failure is a net.NetError: passed on with its fields
             if ($e.kind == "net") {
                 throw $e;
+            }
+            if ($e.kind == "http") {
+                fail("GET " + shownUrl($cur) + ": " + plain($e.message, REASON));
             }
             failTransport("GET " + shownUrl($cur), $e);
         }
@@ -2125,7 +2146,8 @@ export func commit(c as Client, repo as string, sha as string) as Commit {
  * @param repo {string} `owner/name`
  * @param workflow {string} the workflow file, e.g. `release.yml`
  * @param ref {string} the branch or tag to run it on
- * @param inputs {map of string to string} the workflow's inputs; `{}` for none
+ * @param inputs {map of string to string} the workflow's inputs, "" values sent
+ *   as they are; `{}` for none
  * @return {int} the run's id; 0 when the instance does not report it
  * @throws {ForgejoError} kind `"forgejo"` on a bad name, or as `call`
  */
@@ -2140,7 +2162,15 @@ export func dispatchWorkflow(
     }
     def doc as json.Value init json.decode('{"return_run_info":true}');
     $doc = json.set($doc, "/ref", $ref);
-    $doc = json.set($doc, "/inputs", json.decode(objectOf($inputs, {})));
+    def given as json.Value init json.decode('{}');
+    for (def key in lists.sort(maps.keys($inputs))) {
+        if ($key == "") {
+            fail("a workflow input has a name");
+        }
+        def p as string init "/" + strings.replace(strings.replace($key, "~", "~0"), "/", "~1");
+        $given = json.set($given, $p, $inputs[$key]);
+    }
+    $doc = json.set($doc, "/inputs", $given);
     def path as string init repoPath($repo) + "/actions/workflows/" +
         uri.encode(checked($workflow, "workflow")) +
         "/dispatches";
@@ -3180,7 +3210,7 @@ export func searchRepositories(c as Client, query as string) as list of Reposito
         if (len($found) == 0) {
             $more = false;
         } elseif ($total != "") {
-            $more = len($out) < countOf($total);
+            $more = len($out) < countOf($total, "GET /repos/search");
         } else {
             $more = len($found) >= PAGE_SIZE;
         }
@@ -3325,7 +3355,8 @@ func items(v as json.Value, ptr as string) {
 
 # httpOptions is the http.Options a positional timeout, body cap and TLS
 # setting stand for: a timeout of 0 means no idle timeout, as it did for the
-# positional calls.
+# positional calls. A negative body cap means none, which `http` spells as the
+# largest int.
 func httpOptions(timeoutMs as int, maxBytes as int, tls as net.TLSOptions) {
     def o as http.Options;
     $o.timeoutMs = $timeoutMs;
@@ -3333,21 +3364,22 @@ func httpOptions(timeoutMs as int, maxBytes as int, tls as net.TLSOptions) {
         $o.timeoutMs = math.MAX_INT;
     }
     $o.maxBytes = $maxBytes;
+    if ($maxBytes < 0) {
+        $o.maxBytes = math.MAX_INT;
+    }
     $o.tlsOptions = $tls;
     return $o;
 }
 
 # textResponse is a byte response with its body decoded as UTF-8; a body that is
-# not valid UTF-8 throws kind "http".
-func textResponse(r as http.BytesResponse) {
+# not valid UTF-8 is a ForgejoError with the reply's status. `what` is the
+# request, for the message.
+func textResponse(r as http.BytesResponse, what as string) {
     def body as string;
     try {
         $body = encoding.decode("utf-8", $r.body);
     } catch (e) {
-        throw Error{
-            kind: "http",
-            message: "http: response body is not valid UTF-8 (use the byte verbs)"
-        };
+        failStatus($what + ": the reply body is not valid UTF-8", $r.status);
     }
     return http.Response{
         status: $r.status,
